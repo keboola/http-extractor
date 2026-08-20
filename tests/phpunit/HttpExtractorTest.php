@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Keboola\HttpExtractor\Tests;
 
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -17,6 +18,7 @@ use Keboola\HttpExtractor\HttpExtractor;
 use Keboola\Temp\Temp;
 use Monolog\Handler\TestHandler;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use function file_get_contents;
 use function sys_get_temp_dir;
 
@@ -66,6 +68,74 @@ class HttpExtractorTest extends TestCase
         );
 
         $extractor->extract($resource, $destination);
+    }
+
+    /**
+     * Guzzle throws this when it cannot build a PSR-7 response out of the transfer, e.g. the server
+     * sent a malformed HTTP status line. The real cause only lives in the previous exception, and the
+     * generic RequestException used to escape the extractor as an opaque internal error (exit code 2).
+     *
+     * Exactly one response is queued on purpose: cURL error 23 is not a retryable code, so an
+     * unexpected retry must fail loudly on an empty mock queue instead of passing silently.
+     */
+    public function testResponseCreationErrorIsThrownAsUserException(): void
+    {
+        $guzzleException = new RequestException(
+            'An error was encountered while creating the response',
+            new Request('GET', 'http://example.com/result.txt'),
+            null,
+            new RuntimeException('HTTP version missing from header data'),
+            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing header']
+        );
+
+        $client = $this->getMockedExtractorClient([$guzzleException]);
+        $extractor = new HttpExtractor($client, []);
+        $temp = new Temp();
+
+        try {
+            $extractor->extract(
+                new Uri('http://example.com/result.txt'),
+                $temp->createTmpFile()->getPathname()
+            );
+            $this->fail('Expected a UserException to be thrown');
+        } catch (UserException $e) {
+            $this->assertSame(
+                'Error requesting "http://example.com/result.txt": ' .
+                'the response could not be processed: HTTP version missing from header data',
+                $e->getMessage()
+            );
+            // the original exception must survive so the job log keeps the full context
+            $this->assertSame($guzzleException, $e->getPrevious());
+        }
+    }
+
+    /**
+     * Guard for the above: any other RequestException the extractor does not recognize must keep
+     * propagating as the very same object, exactly as before.
+     */
+    public function testUnrelatedRequestExceptionKeepsPropagating(): void
+    {
+        $guzzleException = new RequestException(
+            'cURL error 23: Failed writing body',
+            new Request('GET', 'http://example.com/result.txt'),
+            null,
+            null,
+            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing body']
+        );
+
+        $client = $this->getMockedExtractorClient([$guzzleException]);
+        $extractor = new HttpExtractor($client, []);
+        $temp = new Temp();
+
+        try {
+            $extractor->extract(
+                new Uri('http://example.com/result.txt'),
+                $temp->createTmpFile()->getPathname()
+            );
+            $this->fail('Expected the original RequestException to be thrown');
+        } catch (RequestException $e) {
+            $this->assertSame($guzzleException, $e);
+        }
     }
 
     private function getTestLogger(): Logger
