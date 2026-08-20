@@ -120,16 +120,22 @@ class HttpExtractor
      */
     private function convertResponseCreationError(RequestException $e, UriInterface $httpSource): Throwable
     {
-        if (strpos($e->getMessage(), self::RESPONSE_CREATION_ERROR_MESSAGE) === false) {
+        // Guzzle passes this message verbatim, so match it exactly rather than as a substring -
+        // a response body echoed into some other exception message must not be caught here.
+        if ($e->getMessage() !== self::RESPONSE_CREATION_ERROR_MESSAGE) {
             return $e;
         }
 
         $previous = $e->getPrevious();
+        if ($previous === null || $previous->getMessage() === '') {
+            // Nothing to tell the user beyond the generic message, so leave it exactly as it was.
+            return $e;
+        }
 
         return new UserException(sprintf(
             'Error requesting "%s": the response could not be processed: %s',
             (string) $httpSource,
-            $previous !== null ? $previous->getMessage() : $e->getMessage()
+            $previous->getMessage()
         ), 0, $e);
     }
 

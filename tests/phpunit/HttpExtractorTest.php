@@ -74,6 +74,9 @@ class HttpExtractorTest extends TestCase
      * Guzzle throws this when it cannot build a PSR-7 response out of the transfer, e.g. the server
      * sent a malformed HTTP status line. The real cause only lives in the previous exception, and the
      * generic RequestException used to escape the extractor as an opaque internal error (exit code 2).
+     *
+     * Exactly one response is queued on purpose: cURL error 23 is not a retryable code, so an
+     * unexpected retry must fail loudly on an empty mock queue instead of passing silently.
      */
     public function testResponseCreationErrorIsThrownAsUserException(): void
     {
@@ -89,43 +92,50 @@ class HttpExtractorTest extends TestCase
         $extractor = new HttpExtractor($client, []);
         $temp = new Temp();
 
-        $this->expectException(UserException::class);
-        $this->expectExceptionMessage(
-            'Error requesting "http://example.com/result.txt": ' .
-            'the response could not be processed: HTTP version missing from header data'
-        );
-
-        $extractor->extract(
-            new Uri('http://example.com/result.txt'),
-            $temp->createTmpFile()->getPathname()
-        );
+        try {
+            $extractor->extract(
+                new Uri('http://example.com/result.txt'),
+                $temp->createTmpFile()->getPathname()
+            );
+            $this->fail('Expected a UserException to be thrown');
+        } catch (UserException $e) {
+            $this->assertSame(
+                'Error requesting "http://example.com/result.txt": ' .
+                'the response could not be processed: HTTP version missing from header data',
+                $e->getMessage()
+            );
+            // the original exception must survive so the job log keeps the full context
+            $this->assertSame($guzzleException, $e->getPrevious());
+        }
     }
 
     /**
      * Guard for the above: any other RequestException the extractor does not recognize must keep
-     * propagating untouched, exactly as before.
+     * propagating as the very same object, exactly as before.
      */
     public function testUnrelatedRequestExceptionKeepsPropagating(): void
     {
         $guzzleException = new RequestException(
-            'An error was encountered during the on_headers event',
+            'cURL error 23: Failed writing body',
             new Request('GET', 'http://example.com/result.txt'),
             null,
             null,
-            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing header']
+            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing body']
         );
 
         $client = $this->getMockedExtractorClient([$guzzleException]);
         $extractor = new HttpExtractor($client, []);
         $temp = new Temp();
 
-        $this->expectException(RequestException::class);
-        $this->expectExceptionMessage('An error was encountered during the on_headers event');
-
-        $extractor->extract(
-            new Uri('http://example.com/result.txt'),
-            $temp->createTmpFile()->getPathname()
-        );
+        try {
+            $extractor->extract(
+                new Uri('http://example.com/result.txt'),
+                $temp->createTmpFile()->getPathname()
+            );
+            $this->fail('Expected the original RequestException to be thrown');
+        } catch (RequestException $e) {
+            $this->assertSame($guzzleException, $e);
+        }
     }
 
     private function getTestLogger(): Logger
