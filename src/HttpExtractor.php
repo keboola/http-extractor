@@ -111,12 +111,13 @@ class HttpExtractor
     }
 
     /**
-     * When Guzzle fails while building the PSR-7 response - the server sent a malformed status line,
-     * or the destination file could not be opened - it wraps the real cause into a generic
-     * RequestException whose own message says nothing. That exception carries no cURL error number we
-     * recognize, so it used to leave this class unhandled and the job died with an opaque internal
-     * error. Re-raise it as a UserException instead, so the run still fails but the underlying reason
-     * is visible. Anything else is returned untouched and keeps propagating exactly as before.
+     * When Guzzle cannot build the PSR-7 response out of a transfer - typically because the remote
+     * host answered with a malformed or missing HTTP status line - it wraps the real cause into a
+     * generic RequestException whose own message says nothing. cURL reports that abort as
+     * CURLE_WRITE_ERROR, which is not one of the error numbers recognized above, so the exception used
+     * to leave this class unhandled and the job died with an opaque internal error. Re-raise it as a
+     * UserException instead, so the run still fails but the underlying reason is visible. Anything
+     * else is returned untouched and keeps propagating exactly as before.
      */
     private function convertResponseCreationError(RequestException $e, UriInterface $httpSource): Throwable
     {
