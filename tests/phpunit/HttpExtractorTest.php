@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Keboola\HttpExtractor\Tests;
 
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
@@ -17,6 +18,7 @@ use Keboola\HttpExtractor\HttpExtractor;
 use Keboola\Temp\Temp;
 use Monolog\Handler\TestHandler;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use function file_get_contents;
 use function sys_get_temp_dir;
 
@@ -66,6 +68,64 @@ class HttpExtractorTest extends TestCase
         );
 
         $extractor->extract($resource, $destination);
+    }
+
+    /**
+     * Guzzle throws this when it cannot build a PSR-7 response out of the transfer, e.g. the server
+     * sent a malformed HTTP status line. The real cause only lives in the previous exception, and the
+     * generic RequestException used to escape the extractor as an opaque internal error (exit code 2).
+     */
+    public function testResponseCreationErrorIsThrownAsUserException(): void
+    {
+        $guzzleException = new RequestException(
+            'An error was encountered while creating the response',
+            new Request('GET', 'http://example.com/result.txt'),
+            null,
+            new RuntimeException('HTTP version missing from header data'),
+            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing header']
+        );
+
+        $client = $this->getMockedExtractorClient([$guzzleException]);
+        $extractor = new HttpExtractor($client, []);
+        $temp = new Temp();
+
+        $this->expectException(UserException::class);
+        $this->expectExceptionMessage(
+            'Error requesting "http://example.com/result.txt": ' .
+            'the response could not be processed: HTTP version missing from header data'
+        );
+
+        $extractor->extract(
+            new Uri('http://example.com/result.txt'),
+            $temp->createTmpFile()->getPathname()
+        );
+    }
+
+    /**
+     * Guard for the above: any other RequestException the extractor does not recognize must keep
+     * propagating untouched, exactly as before.
+     */
+    public function testUnrelatedRequestExceptionKeepsPropagating(): void
+    {
+        $guzzleException = new RequestException(
+            'An error was encountered during the on_headers event',
+            new Request('GET', 'http://example.com/result.txt'),
+            null,
+            null,
+            ['errno' => CURLE_WRITE_ERROR, 'error' => 'Failed writing header']
+        );
+
+        $client = $this->getMockedExtractorClient([$guzzleException]);
+        $extractor = new HttpExtractor($client, []);
+        $temp = new Temp();
+
+        $this->expectException(RequestException::class);
+        $this->expectExceptionMessage('An error was encountered during the on_headers event');
+
+        $extractor->extract(
+            new Uri('http://example.com/result.txt'),
+            $temp->createTmpFile()->getPathname()
+        );
     }
 
     private function getTestLogger(): Logger

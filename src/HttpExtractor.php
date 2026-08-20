@@ -13,10 +13,18 @@ use GuzzleHttp\Exception\TooManyRedirectsException;
 use Keboola\Component\UserException;
 use Keboola\HttpExtractor\Exception\EncodingException;
 use Psr\Http\Message\UriInterface;
+use Throwable;
 use function in_array;
 
 class HttpExtractor
 {
+    /**
+     * Message Guzzle uses when it cannot build a PSR-7 response out of the transfer.
+     *
+     * @see \GuzzleHttp\Handler\CurlFactory::createRejection()
+     */
+    private const RESPONSE_CREATION_ERROR_MESSAGE = 'An error was encountered while creating the response';
+
     /** @var Client */
     private $client;
 
@@ -78,12 +86,12 @@ class HttpExtractor
             ];
             $context = $e->getHandlerContext();
             if (!isset($context['errno'])) {
-                throw $e;
+                throw $this->convertResponseCreationError($e, $httpSource);
             }
 
             $curlErrorNumber = $context['errno'];
             if (!in_array($curlErrorNumber, $userErrors)) {
-                throw $e;
+                throw $this->convertResponseCreationError($e, $httpSource);
             }
             $curlErrorMessage = $context['error'];
             throw new UserException(sprintf(
@@ -100,6 +108,29 @@ class HttpExtractor
             ), 0, $e);
         }
         // will throw exception for HTTP errors, no need to signal back
+    }
+
+    /**
+     * When Guzzle fails while building the PSR-7 response - the server sent a malformed status line,
+     * or the destination file could not be opened - it wraps the real cause into a generic
+     * RequestException whose own message says nothing. That exception carries no cURL error number we
+     * recognize, so it used to leave this class unhandled and the job died with an opaque internal
+     * error. Re-raise it as a UserException instead, so the run still fails but the underlying reason
+     * is visible. Anything else is returned untouched and keeps propagating exactly as before.
+     */
+    private function convertResponseCreationError(RequestException $e, UriInterface $httpSource): Throwable
+    {
+        if (strpos($e->getMessage(), self::RESPONSE_CREATION_ERROR_MESSAGE) === false) {
+            return $e;
+        }
+
+        $previous = $e->getPrevious();
+
+        return new UserException(sprintf(
+            'Error requesting "%s": the response could not be processed: %s',
+            (string) $httpSource,
+            $previous !== null ? $previous->getMessage() : $e->getMessage()
+        ), 0, $e);
     }
 
     /**
